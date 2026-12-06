@@ -7,11 +7,11 @@ on:
     # tiene que ser mayor que el intervalo, o se descartarán PV legítimos.
     # Evito los minutos :00 y :30 a propósito: GitHub se satura ahí y retrasa ejecuciones.
     #
-    #   cron: "4,14,24,34,44,54 * * * *"   # cada 10 min   -> MAX_AGE_HOURS 72
+    -   cron: "4,14,24,34,44,54 * * * *"   # cada 10 min   -> MAX_AGE_HOURS 72
     #   cron: "17 */3 * * *"               # cada 3 horas   -> MAX_AGE_HOURS 72
     #   cron: "17 7 * * 1"                 # 1 vez/semana   -> MAX_AGE_HOURS 240 (no recomendado)
     #   cron: "17 7 1 * *"                 # 1 vez al mes   -> MAX_AGE_HOURS 840 (no recomendado)
-    - cron: "17 7 * * *"                   # 1 vez al día, 07:17 UTC (≈ 08:17 en Madrid en invierno)
+    # cron: "17 7 * * *"                   # 1 vez al día, 07:17 UTC (≈ 08:17 en Madrid en invierno)
   workflow_dispatch:  # añade un botón "Run workflow" para lanzarlo a mano
 
 # Permiso para que el workflow pueda guardar seen_videos.json en el repo

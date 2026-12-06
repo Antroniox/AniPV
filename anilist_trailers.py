@@ -32,6 +32,7 @@ SEASON_LABELS = {
     "FALL": "Otoño (FALL)",
 }
 
+# Añadimos idMal para generar el enlace directo a MyAnimeList sin llamadas extra
 QUERY = """
 query ($page: Int) {
   Page(page: $page, perPage: 50) {
@@ -44,6 +45,7 @@ query ($page: Int) {
       sort: [POPULARITY_DESC, ID_DESC]
     ) {
       id
+      idMal
       title {
         romaji
         english
@@ -178,7 +180,8 @@ def send_discord_embed(media, retry=True):
         if romaji_title and romaji_title.lower() != main_title.lower()
         else ""
     )
-    embed_title = f"🎬 {main_title}{subtitle}"[:256]
+    # Título sin emoji de película, limitado a 256 caracteres
+    embed_title = f"{main_title}{subtitle}"[:256]
 
     studios = [
         n["name"].strip()
@@ -190,18 +193,25 @@ def send_discord_embed(media, retry=True):
 
     trailer_id = trailer["id"].strip()
     trailer_url = f"https://www.youtube.com/watch?v={trailer_id}"
+
     raw_anilist_url = (media.get("siteUrl") or "https://anilist.co").strip()
     anilist_url = (
         raw_anilist_url
         if raw_anilist_url.startswith(("http://", "https://"))
         else "https://anilist.co"
     )
+
+    links = [f"[YouTube]({trailer_url})", f"[AniList]({anilist_url})"]
+    mal_id = media.get("idMal")
+    if mal_id:
+        links.append(f"[MyAnimeList](https://myanimelist.net/anime/{mal_id})")
+
     cover_url = ((media.get("coverImage") or {}).get("large") or "").strip()
 
     description = (
         f"**Temporada:** {season_text}\n"
         f"**Estudio:** {studio_text}\n"
-        f"**Tráiler:** [Ver en YouTube]({trailer_url}) · [Ficha en AniList]({anilist_url})"
+        f"**Enlaces:** {' · '.join(links)}"
     )[:4096]
 
     embed = {
@@ -210,12 +220,14 @@ def send_discord_embed(media, retry=True):
         "description": description,
         "color": 0x02A9FF,
     }
-    if cover_url.startswith(("http://", "https://")):
-        embed["thumbnail"] = {"url": cover_url}
 
+    # Imagen grande en el embed en lugar de miniatura lateral
+    if cover_url.startswith(("http://", "https://")):
+        embed["image"] = {"url": cover_url}
+
+    # Sin "content" arriba para que solo se muestre el embed limpio
     payload = {
         "username": "AniChart / AniList Bot",
-        "content": trailer_url[:2000],
         "embeds": [embed],
     }
 

@@ -98,39 +98,55 @@ def send_discord_embed(media, retry=True):
         return False
 
     title_obj = media.get("title") or {}
-    main_title = title_obj.get("english") or title_obj.get("romaji") or title_obj.get("native") or "Anime"
-    romaji_title = title_obj.get("romaji") or ""
-    subtitle = f" ({romaji_title})" if romaji_title and romaji_title != main_title else ""
+    main_title = (
+        title_obj.get("english")
+        or title_obj.get("romaji")
+        or title_obj.get("native")
+        or "Anime"
+    ).strip()
+    romaji_title = (title_obj.get("romaji") or "").strip()
+    subtitle = (
+        f" ({romaji_title})"
+        if romaji_title and romaji_title.lower() != main_title.lower()
+        else ""
+    )
+    embed_title = f"🎬 {main_title}{subtitle}"[:256]
 
-    studios = [n["name"] for n in ((media.get("studios") or {}).get("nodes") or []) if n.get("name")]
-    studio_text = ", ".join(studios) if studios else "Estudio no especificado"
+    studios = [
+        n["name"].strip()
+        for n in ((media.get("studios") or {}).get("nodes") or [])
+        if (n.get("name") or "").strip()
+    ]
+    studio_text = ", ".join(studios)[:300] if studios else "Estudio no especificado"
 
-    season = media.get("season") or ""
-    year = media.get("seasonYear") or ""
+    season = (media.get("season") or "").strip()
+    year = str(media.get("seasonYear") or "").strip()
     season_text = f"{season} {year}".strip() or "Por confirmar"
 
-    trailer_url = f"https://www.youtube.com/watch?v={trailer['id']}"
-    anilist_url = media.get("siteUrl") or "https://anilist.co"
-    cover_url = (media.get("coverImage") or {}).get("large")
+    trailer_id = trailer["id"].strip()
+    trailer_url = f"https://www.youtube.com/watch?v={trailer_id}"
+    raw_anilist_url = (media.get("siteUrl") or "https://anilist.co").strip()
+    anilist_url = raw_anilist_url if raw_anilist_url.startswith(("http://", "https://")) else "https://anilist.co"
+    cover_url = ((media.get("coverImage") or {}).get("large") or "").strip()
 
     description = (
         f"**Estudio:** {studio_text}\n"
         f"**Temporada:** {season_text}\n"
         f"**Tráiler:** [Ver en YouTube]({trailer_url}) · [Ficha en AniList]({anilist_url})"
-    )
+    )[:4096]
 
     embed = {
-        "title": f"🎬 {main_title}{subtitle}",
+        "title": embed_title,
         "url": trailer_url,
         "description": description,
         "color": 0x02A9FF,
     }
-    if cover_url:
+    if cover_url.startswith(("http://", "https://")):
         embed["thumbnail"] = {"url": cover_url}
 
     payload = {
         "username": "AniChart / AniList Bot",
-        "content": trailer_url,
+        "content": trailer_url[:2000],
         "embeds": [embed],
     }
 
@@ -193,7 +209,13 @@ def main():
         anime_title = title_obj.get("english") or title_obj.get("romaji") or title_obj.get("native") or key
         print(f"Trailer [{anime_title}]")
 
-        send_discord_embed(media)
+        try:
+            send_discord_embed(media)
+        except Exception as e:
+            print(f"[!] Error enviando {anime_title}: {e}")
+            time.sleep(1.2)
+            continue
+
         seen.add(key)
         changed = True
         sent += 1

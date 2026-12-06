@@ -1,24 +1,26 @@
 name: AniList Trailers a Discord
 
 on:
-  schedule:
-    - cron: "23 */6 * * *"
   workflow_dispatch:
+  schedule:
+    - cron: "0 * * * *"
 
 permissions:
   contents: write
 
-concurrency:
-  group: anilist-trailers
-  cancel-in-progress: false
-
 jobs:
-  check:
+  check-trailers:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
     steps:
-      - name: Descargar el repositorio
-        uses: actions/checkout@v6
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
       - name: Consultar AniList y avisar en Discord
         env:
@@ -26,15 +28,13 @@ jobs:
         run: python3 anilist_trailers.py
 
       - name: Guardar estado en el repo
-        if: always()
         run: |
-          [ -f seen_anilist_trailers.json ] || exit 0
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add seen_anilist_trailers.json
-          if git diff --cached --quiet; then
-            echo "Sin cambios."
+          if git diff --staged --quiet; then
+            echo "Sin cambios en seen_anilist_trailers.json"
           else
-            git commit -m "Actualizar tráileres vistos de AniList"
-            git push || (git pull --rebase && git push)
+            git commit -m "chore: actualizar estado de tráileres de AniList"
+            git push
           fi

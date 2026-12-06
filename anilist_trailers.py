@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Consulta la API de AniList (base de datos de AniChart) y avisa por Discord
-cuando detecta tráileres de animes próximos o en emisión.
+Consulta la API GraphQL de AniList y envía notificaciones a Discord
+cuando detecta tráileres de animes por estrenar, ordenados por temporada
+mediante un reloj interno y limpiando del JSON la temporada actual y anteriores.
 """
 
 import json
@@ -10,13 +11,35 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
+# URL del webhook de Discord obtenida desde las variables de entorno / GitHub Secrets
 WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+
+# Archivo JSON en el mismo directorio para guardar el estado y evitar duplicados
 STATE_FILE = Path(__file__).with_name("seen_anilist_trailers.json")
+
+# Endpoint público de la API GraphQL de AniList
 ANILIST_URL = "https://graphql.anilist.co"
 
-# Consultamos animes próximos a estrenar y en emisión que tengan tráiler
+# Orden numérico de las temporadas para poder compararlas cronológicamente
+SEASON_ORDER = {
+    "WINTER": 1,
+    "SPRING": 2,
+    "SUMMER": 3,
+    "FALL": 4,
+}
+
+# Etiquetas legibles para mostrar la temporada en logs y embeds
+SEASON_LABELS = {
+    "WINTER": "Invierno (WINTER)",
+    "SPRING": "Primavera (SPRING)",
+    "SUMMER": "Verano (SUMMER)",
+    "FALL": "Otoño (FALL)",
+}
+
+# Consulta GraphQL: pide solo animes aún no estrenados (NOT_YET_RELEASED)
 QUERY = """
 query ($page: Int) {
   Page(page: $page, perPage: 50) {
@@ -25,7 +48,7 @@ query ($page: Int) {
     }
     media(
       type: ANIME
-      status_in: [NOT_YET_RELEASED, RELEASING]
+      status: NOT_YET_RELEASED
       sort: [POPULARITY_DESC, ID_DESC]
     ) {
       id
@@ -34,6 +57,7 @@ query ($page: Int) {
         english
         native
       }
+      status
       season
       seasonYear
       format
@@ -57,13 +81,72 @@ query ($page: Int) {
 }
 """
 
+# Cabeceras HTTP para enviar el payload JSON al webhook de Discord
 DISCORD_HEADERS = {
     "User-Agent": "DiscordBot (https://example.com, 1.0) anilist-trailer-bot",
     "Content-Type": "application/json",
 }
 
 
+def get_current_season_clock():
+    """Calcula la temporada y el año actuales usando el reloj interno en UTC."""
+    now = datetime.now(timezone.utc)
+    month = now.month
+    year = now.year
+
+    if month <= 3:
+        season = "WINTER"
+    elif month <= 6:
+        season = "SPRING"
+    elif month <= 9:
+        season = "SUMMER"
+    else:
+        season = "FALL"
+
+    return season, year
+
+
+def season_rank(season, year):
+    """Devuelve una tupla (año, orden_temporada) para ordenar o comparar fechas."""
+    if not season or not year or season not in SEASON_ORDER:
+        # Si aún no tiene temporada/año asignados, se envía al final
+        return (9999, 99)
+    return (int(year), SEASON_ORDER[season])
+
+
+def is_strictly_future_season(media, current_season, current_year):
+    """Comprueba que el anime esté por estrenar y pertenezca a una temporada futura."""
+    if media.get("status") != "NOT_YET_RELEASED":
+        return False
+
+    cur_rank = season_rank(current_season, current_year)
+    med_rank = season_rank(media.get("season"), media.get("seasonYear"))
+
+    # Si tiene temporada y año definidos, excluimos temporada actual y anteriores
+    if med_rank != (9999, 99):
+        return med_rank > cur_rank
+
+    # Si aún no tiene temporada confirmada pero está pendiente de estreno, se admite
+    return True
+
+
+def format_season_text(season, year):
+    """Formatea la temporada y el año en un texto legible."""
+    s = (season or "").strip().upper()
+    y = str(year or "").strip()
+    season_name = SEASON_LABELS.get(s, s)
+
+    if season_name and y:
+        return f"{season_name} {y}"
+    if season_name:
+        return season_name
+    if y:
+        return y
+    return "Temporada por confirmar"
+
+
 def fetch_anilist_page(page=1):
+    """Solicita una página de resultados a la API GraphQL de AniList."""
     payload = json.dumps({"query": QUERY, "variables": {"page": page}}).encode("utf-8")
     req = urllib.request.Request(
         ANILIST_URL,
@@ -80,23 +163,28 @@ def fetch_anilist_page(page=1):
 
 
 def fetch_all_media(max_pages=2):
+    """Recorre varias páginas de AniList respetando una breve pausa entre peticiones."""
     items = []
     for page in range(1, max_pages + 1):
         data = fetch_anilist_page(page=page)
         page_data = (data.get("data") or {}).get("Page") or {}
         media_list = page_data.get("media") or []
         items.extend(media_list)
+
         if not (page_data.get("pageInfo") or {}).get("hasNextPage"):
             break
         time.sleep(0.8)
+
     return items
 
 
 def send_discord_embed(media, retry=True):
+    """Construye y envía el mensaje embed a Discord validando límites y URLs."""
     trailer = media.get("trailer") or {}
     if trailer.get("site") != "youtube" or not trailer.get("id"):
         return False
 
+    # Priorizamos título en inglés, luego romaji y por último nativo
     title_obj = media.get("title") or {}
     main_title = (
         title_obj.get("english")
@@ -110,28 +198,33 @@ def send_discord_embed(media, retry=True):
         if romaji_title and romaji_title.lower() != main_title.lower()
         else ""
     )
+    # Discord limita el título del embed a 256 caracteres
     embed_title = f"🎬 {main_title}{subtitle}"[:256]
 
+    # Obtenemos estudios principales y limitamos longitud
     studios = [
         n["name"].strip()
         for n in ((media.get("studios") or {}).get("nodes") or [])
         if (n.get("name") or "").strip()
     ]
     studio_text = ", ".join(studios)[:300] if studios else "Estudio no especificado"
+    season_text = format_season_text(media.get("season"), media.get("seasonYear"))
 
-    season = (media.get("season") or "").strip()
-    year = str(media.get("seasonYear") or "").strip()
-    season_text = f"{season} {year}".strip() or "Por confirmar"
-
+    # Construimos y validamos enlaces
     trailer_id = trailer["id"].strip()
     trailer_url = f"https://www.youtube.com/watch?v={trailer_id}"
     raw_anilist_url = (media.get("siteUrl") or "https://anilist.co").strip()
-    anilist_url = raw_anilist_url if raw_anilist_url.startswith(("http://", "https://")) else "https://anilist.co"
+    anilist_url = (
+        raw_anilist_url
+        if raw_anilist_url.startswith(("http://", "https://"))
+        else "https://anilist.co"
+    )
     cover_url = ((media.get("coverImage") or {}).get("large") or "").strip()
 
+    # Discord limita la descripción del embed a 4096 caracteres
     description = (
-        f"**Estudio:** {studio_text}\n"
         f"**Temporada:** {season_text}\n"
+        f"**Estudio:** {studio_text}\n"
         f"**Tráiler:** [Ver en YouTube]({trailer_url}) · [Ficha en AniList]({anilist_url})"
     )[:4096]
 
@@ -156,77 +249,9 @@ def send_discord_embed(media, retry=True):
         headers=DISCORD_HEADERS,
         method="POST",
     )
+
     try:
         urllib.request.urlopen(req, timeout=20).close()
         return True
     except urllib.error.HTTPError as e:
-        if e.code == 429 and retry:
-            try:
-                wait = float(json.loads(e.read()).get("retry_after", 2))
-            except Exception:
-                wait = 2
-            time.sleep(wait + 0.5)
-            return send_discord_embed(media, retry=False)
-        raise
-
-
-def load_state():
-    try:
-        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {"seen_keys": []}
-
-
-def save_state(state):
-    tmp = STATE_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
-    tmp.replace(STATE_FILE)
-
-
-def main():
-    if not WEBHOOK_URL:
-        sys.exit("Falta la variable de entorno DISCORD_WEBHOOK_URL.")
-
-    state = load_state()
-    seen = set(state.get("seen_keys") or [])
-
-    media_list = fetch_all_media(max_pages=2)
-    sent = 0
-    changed = False
-
-    # Recorremos en orden inverso para avisar de los más recientes/populares con orden lógico
-    for media in reversed(media_list):
-        trailer = media.get("trailer") or {}
-        if trailer.get("site") != "youtube" or not trailer.get("id"):
-            continue
-
-        # Guardamos la combinación anime_id + trailer_id por si un anime cambia de tráiler
-        key = f"{media['id']}:{trailer['id']}"
-        if key in seen:
-            continue
-
-        title_obj = media.get("title") or {}
-        anime_title = title_obj.get("english") or title_obj.get("romaji") or title_obj.get("native") or key
-        print(f"Trailer [{anime_title}]")
-
-        try:
-            send_discord_embed(media)
-        except Exception as e:
-            print(f"[!] Error enviando {anime_title}: {e}")
-            time.sleep(1.2)
-            continue
-
-        seen.add(key)
-        changed = True
-        sent += 1
-        time.sleep(1.2)
-
-    if changed:
-        state["seen_keys"] = sorted(seen)[-500:]
-        save_state(state)
-
-    print(f"Revisados {len(media_list)} animes · tráileres enviados: {sent}")
-
-
-if __name__ == "__main__":
-    main()
+        # Si Discord aplica rate limit (HTTP 429), esperamos lo indicado y reintentamos una vez

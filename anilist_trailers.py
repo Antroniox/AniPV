@@ -173,7 +173,6 @@ def main():
 
     state = load_state()
     seen = set(state.get("seen_keys") or [])
-    first_run = len(seen) == 0
 
     media_list = fetch_all_media(max_pages=2)
     sent = 0
@@ -190,13 +189,10 @@ def main():
         if key in seen:
             continue
 
-        if first_run:
-            # En la primera pasada memorizamos los ya existentes para no inundar el canal
-            seen.add(key)
-            changed = True
-            continue
+        title_obj = media.get("title") or {}
+        anime_title = title_obj.get("english") or title_obj.get("romaji") or title_obj.get("native") or key
+        print(f"Trailer [{anime_title}]")
 
-        print(f"[+] Nuevo tráiler en AniList: {key}")
         send_discord_embed(media)
         seen.add(key)
         changed = True

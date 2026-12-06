@@ -37,7 +37,7 @@ jobs:
           # Antigüedad máxima de un PV para avisar. Con ejecución diaria, 72 h deja
           # margen por si GitHub se salta o retrasa alguna ejecución.
           MAX_AGE_HOURS: "72"
-        run: python3 anime_pv_webhook.py --once --announce-existing
+        run: python3 anime_pv_webhook.py --force-latest
 
       # Se ejecuta aunque el paso anterior falle, para no perder el estado.
       # Solo hace commit si seen_videos.json cambió (es decir, si hubo un aviso nuevo).

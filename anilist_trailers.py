@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """
 Avisa en Discord de los tráileres de los animes de la SIGUIENTE temporada
-(datos de la API GraphQL de AniList).
+(datos de la API GraphQL de AniList), ordenados por formato y con títulos
+priorizando inglés y romanización (romaji / pinyin) entre paréntesis.
 
 - Sin dependencias: solo la librería estándar de Python 3.8+.
 - La temporada actual se calcula con el reloj (UTC); la objetivo es la siguiente.
 - Estado en seen_anilist_trailers.json: guarda solo los tráileres ya avisados de la
-  temporada objetivo, así que al cambiar de temporada se limpia solo.
+  temporada objetivo, evitando duplicados por anime y limpiándose solo al cambiar de temporada.
 - El webhook se lee de la variable de entorno DISCORD_WEBHOOK_URL.
 """
 
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -22,32 +24,41 @@ from pathlib import Path
 WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
 STATE_FILE = Path(__file__).with_name("seen_anilist_trailers.json")
 ANILIST_URL = "https://graphql.anilist.co"
-MAX_PAGES = 10  # tope de seguridad (50 animes por página); casi nunca se alcanza
+MAX_PAGES = 10  # tope de seguridad (50 animes por página)
 EMBED_COLOR = 0x02A9FF
 
-SEASONS = ("WINTER", "SPRING", "SUMMER", "FALL")  # su posición (1-4) se guarda en el JSON
+SEASONS = ("WINTER", "SPRING", "SUMMER", "FALL")
 SEASON_LABELS = {
     "WINTER": "Invierno (WINTER)",
     "SPRING": "Primavera (SPRING)",
     "SUMMER": "Verano (SUMMER)",
     "FALL": "Otoño (FALL)",
 }
+FORMAT_ORDER = {
+    "TV": 1,
+    "TV_SHORT": 2,
+    "MOVIE": 3,
+    "ONA": 4,
+    "OVA": 5,
+    "SPECIAL": 6,
+    "MUSIC": 7,
+}
 FORMAT_LABELS = {
     "TV": "TV",
     "TV_SHORT": "TV Corto",
     "MOVIE": "Película",
-    "SPECIAL": "Especial",
-    "OVA": "OVA",
     "ONA": "ONA",
+    "OVA": "OVA",
+    "SPECIAL": "Especial",
     "MUSIC": "Música",
 }
-MONTHS = dict(enumerate(
-    "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre".split(),
-    start=1,
-))
+MONTHS = dict(
+    enumerate(
+        "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre".split(),
+        start=1,
+    )
+)
 
-# El filtro por temporada se hace en el servidor: así se reciben TODOS los animes de la
-# temporada objetivo (no solo los más populares de todas las fechas futuras).
 QUERY = """
 query ($season: MediaSeason, $year: Int, $page: Int) {
   Page(page: $page, perPage: 50) {
@@ -82,21 +93,26 @@ ANILIST_HEADERS = {
     "Accept": "application/json",
     "User-Agent": "Mozilla/5.0 (compatible; anilist-trailer-bot/1.0)",
 }
-# Discord/Cloudflare suele bloquear el User-Agent por defecto de urllib
 DISCORD_HEADERS = {
     "Content-Type": "application/json",
     "User-Agent": "DiscordBot (https://example.com, 1.0) anilist-trailer-bot",
 }
 
 
-# --------------------------------------------------------------------------- temporada
+# --------------------------------------------------------------------------- temporada y orden
 
 def target_season(now=None):
     """Devuelve (temporada, año) de la SIGUIENTE temporada según el reloj UTC."""
     now = now or datetime.now(timezone.utc)
-    current = (now.month - 1) // 3  # 0 = invierno ... 3 = otoño
+    current = (now.month - 1) // 3
     year = now.year + 1 if current == 3 else now.year
     return SEASONS[(current + 1) % 4], year
+
+
+def format_sort_key(media):
+    """Ordena por formato (TV, TV Corto, Película, ONA, OVA, Especial, Música, otros)."""
+    fmt = (media.get("format") or "").upper()
+    return FORMAT_ORDER.get(fmt, 99)
 
 
 # ----------------------------------------------------------------------------- AniList
@@ -126,9 +142,9 @@ def anilist_page(season, year, page, attempts=3):
             return payload["data"]["Page"]
         except urllib.error.HTTPError as e:
             if (e.code != 429 and e.code < 500) or attempt == attempts - 1:
-                raise  # error nuestro (consulta mal formada...) o reintentos agotados
+                raise
             wait = retry_after(e, 2 * (attempt + 1))
-        except OSError:  # sin red, timeout...
+        except OSError:
             if attempt == attempts - 1:
                 raise
             wait = 2 * (attempt + 1)
@@ -143,15 +159,43 @@ def fetch_season(season, year):
         items += data.get("media") or []
         if not (data.get("pageInfo") or {}).get("hasNextPage"):
             break
-        time.sleep(0.8)  # cortesía con el límite de peticiones de AniList
+        time.sleep(0.8)
     return items
 
 
-# ----------------------------------------------------------------------------- Discord
+# ----------------------------------------------------------------------------- títulos y formato
 
-def anime_title(media):
+def _normalize_compare(text):
+    """Normaliza un título para detectar si el inglés y el romaji/pinyin son iguales."""
+    cleaned = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+    return re.sub(r"\s+", " ", cleaned)
+
+
+def formatted_title(media):
+    """
+    Prioriza el título en inglés y añade entre paréntesis el romaji / romanización
+    (o el nativo si no hay romaji/inglés). Evita duplicados o paréntesis redundantes.
+    """
     names = media.get("title") or {}
-    return (names.get("english") or names.get("romaji") or names.get("native") or "Anime").strip()
+    english = (names.get("english") or "").strip()
+    romaji = (names.get("romaji") or "").strip()
+    native = (names.get("native") or "").strip()
+
+    main = english or romaji or native or "Anime"
+
+    candidates = []
+    if english and romaji:
+        candidates.append(romaji)
+    elif not english and native and romaji != native:
+        candidates.append(native)
+
+    main_norm = _normalize_compare(main)
+    for alt in candidates:
+        alt_norm = _normalize_compare(alt)
+        if alt_norm and alt_norm != main_norm:
+            return f"{main} ({alt})"
+
+    return main
 
 
 def format_text(media):
@@ -173,13 +217,11 @@ def start_date_text(media):
     return str(year) if year else None
 
 
+# ----------------------------------------------------------------------------- Discord
+
 def build_embed(media, season_text):
     """Construye el embed de Discord de un anime que ya tiene tráiler de YouTube."""
-    title = anime_title(media)
-    romaji = ((media.get("title") or {}).get("romaji") or "").strip()
-    if romaji and romaji.lower() != title.lower():
-        title += f" ({romaji})"
-
+    title = formatted_title(media)
     nodes = (media.get("studios") or {}).get("nodes") or []
     studios = ", ".join(n["name"].strip() for n in nodes if (n.get("name") or "").strip())
 
@@ -260,34 +302,41 @@ def main():
     print(f"Temporada objetivo: {season_text}")
 
     stored = load_seen()
-    seen = {key: value for key, value in stored.items() if value == rank}  # borra otras temporadas
+    seen = {key: value for key, value in stored.items() if value == rank}
+    seen_media_ids = {key.split(":", 1)[0] for key in seen if ":" in key}
     cleaned = len(stored) - len(seen)
     changed = cleaned > 0
 
     media_list = fetch_season(season, year)
-    # Doble comprobación por si la API devolviera algo de otra temporada
-    candidates = [m for m in media_list if m.get("season") == season and m.get("seasonYear") == year]
+    candidates = [
+        m for m in media_list
+        if m.get("season") == season and m.get("seasonYear") == year
+    ]
+    candidates.sort(key=format_sort_key)
 
     sent = errors = 0
     for media in candidates:
         trailer = media.get("trailer") or {}
         if trailer.get("site") != "youtube" or not trailer.get("id"):
             continue
-        key = f"{media['id']}:{trailer['id']}"
-        if key in seen:
+
+        media_id = str(media["id"])
+        key = f"{media_id}:{trailer['id']}"
+        if key in seen or media_id in seen_media_ids:
             continue
 
-        print(f"Tráiler: {anime_title(media)}")
+        print(f"Tráiler: {formatted_title(media)}")
         try:
             send_embed(build_embed(media, season_text))
         except Exception as e:
             errors += 1
-            print(f"[!] Error enviando {key}: {e}")  # se reintentará en la próxima ejecución
+            print(f"[!] Error enviando {key}: {e}")
         else:
             seen[key] = rank
+            seen_media_ids.add(media_id)
             changed = True
             sent += 1
-        time.sleep(1.2)  # respeta el límite de Discord
+        time.sleep(1.2)
 
     if changed:
         save_seen(seen)
@@ -295,7 +344,7 @@ def main():
         f"Revisados {len(media_list)} animes · de la temporada objetivo: {len(candidates)} · "
         f"enviados: {sent} · limpiados del JSON: {cleaned}"
     )
-    if errors:  # salir con error hace que GitHub te avise por email
+    if errors:
         sys.exit(f"{errors} aviso(s) no se pudieron enviar a Discord.")
 
 

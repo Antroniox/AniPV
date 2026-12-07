@@ -1,40 +1,58 @@
 name: AniList Trailers a Discord
 
 on:
-  workflow_dispatch:
   schedule:
-    - cron: "0 * * * *"
+    # ====== FRECUENCIA (hora UTC) ======
+    # Deja activa SOLO UNA línea `- cron:` (las demás, comentadas con #).
+    # Si activas varias, el workflow se ejecutará varias veces.
+    # Uso el minuto :47 a propósito: GitHub se satura en :00 y :30 y retrasa ejecuciones,
+    # y así no coincide con el workflow de YouTube (:17).
+    # Como AniList devuelve la lista completa de la temporada, cualquier frecuencia
+    # es segura: no se pierde ningún tráiler por espaciar las ejecuciones.
+    #
+     - cron: "15 * * * *"       # cada 1 hora
+    # - cron: "15 */3 * * *"     # cada 3 horas
+    # - cron: "15 */6 * * *"     # cada 6 horas
+    # - cron: "15 */12 * * *"    # cada 12 horas
+    # - cron: "15 6 * * *"       # cada 24 horas (06:15 UTC ≈ 07:15 en Madrid en invierno)
+  workflow_dispatch:  # botón "Run workflow" para lanzarlo a mano
 
+# Permiso para guardar seen_anilist_trailers.json en el repo
 permissions:
   contents: write
+
+# Evita que dos ejecuciones se pisen entre sí
+concurrency:
+  group: anilist-trailers
+  cancel-in-progress: false
 
 jobs:
   check-trailers:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Descargar repositorio
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
+        uses: actions/checkout@v6
 
-      - name: Configurar Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
+      # No hace falta actions/setup-python: el script usa solo la librería estándar
+      # y ubuntu-latest ya trae Python 3.
       - name: Consultar AniList y avisar en Discord
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: python3 anilist_trailers.py
 
+      # Se ejecuta aunque el paso anterior falle, para no perder el estado de los avisos
+      # ya enviados. Solo hace commit si el archivo cambió.
       - name: Guardar estado en el repo
+        if: always()
         run: |
+          [ -f seen_anilist_trailers.json ] || exit 0
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add seen_anilist_trailers.json
-          if git diff --staged --quiet; then
+          if git diff --cached --quiet; then
             echo "Sin cambios en seen_anilist_trailers.json"
           else
             git commit -m "chore: actualizar estado de tráileres de AniList"
-            git push
+            git push || (git pull --rebase && git push)
           fi

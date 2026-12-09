@@ -10,11 +10,11 @@ on:
     # Como AniList devuelve la lista completa de la temporada, cualquier frecuencia
     # es segura: no se pierde ningún tráiler por espaciar las ejecuciones.
     #
-     - cron: "15 * * * *"       # cada 1 hora
+    # - cron: "15 * * * *"       # cada 1 hora
     # - cron: "15 */3 * * *"     # cada 3 horas
     # - cron: "15 */6 * * *"     # cada 6 horas
     # - cron: "15 */12 * * *"    # cada 12 horas
-    # - cron: "15 6 * * *"       # cada 24 horas (06:15 UTC ≈ 07:15 en Madrid en invierno)
+     - cron: "15 0 * * *"       # cada 24 horas (00:15 UTC ≈ 01:15 en Madrid en invierno)
   workflow_dispatch:  # botón "Run workflow" para lanzarlo a mano
 
 # Permiso para guardar seen_anilist_trailers.json en el repo
